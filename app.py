@@ -1,0 +1,156 @@
+"""One-page local QRNG experiment."""
+
+import streamlit as st
+
+from experiment import (
+    MAX_BASE_SEED,
+    SOURCES,
+    export_csv,
+    export_txt,
+    generate_comparison,
+    summarize,
+)
+
+
+SOURCE_NAMES = {
+    "random": "Python random",
+    "secrets": "Python secrets",
+    "aer": "Qiskit Aer · симуляция",
+}
+
+
+def read_base_seed(raw: str) -> int | None:
+    if not raw.strip():
+        return None
+    seed = int(raw)
+    if not 0 <= seed <= MAX_BASE_SEED:
+        raise ValueError(f"Seed должен быть от 0 до {MAX_BASE_SEED}.")
+    return seed
+
+
+st.set_page_config(page_title="QRNG Lab", page_icon="⚛️", layout="wide")
+st.title("QRNG Lab")
+st.caption("Один кубит · три источника · исходные биты")
+st.info(
+    "Qiskit Aer исполняет квантовую схему на обычном компьютере. "
+    "Это классическая симуляция, а не физический QRNG."
+)
+
+with st.container(border=True):
+    st.subheader("Настройка опыта")
+    first, second, third = st.columns([1, 1, 2])
+    with first:
+        count = st.number_input(
+            "Бит на источник за запуск", min_value=32, max_value=8192,
+            value=1024, step=32, key="sample_size",
+        )
+    with second:
+        repeats = st.number_input(
+            "Запусков на источник", min_value=1, max_value=5,
+            value=3, step=1, key="repeats",
+        )
+    with third:
+        raw_seed = st.text_input(
+            "Базовый seed (необязательно)", placeholder="Пусто = новая выборка",
+            help="Для random и Aer запуск №i получает seed + i - 1. secrets не использует seed.",
+        )
+    without_h = st.toggle("Контрольный режим: убрать H в Aer", value=False)
+    if st.button("Сгенерировать сравнение", type="primary", key="generate"):
+        try:
+            base_seed = read_base_seed(raw_seed)
+        except ValueError:
+            st.error(f"Укажите целое число от 0 до {MAX_BASE_SEED} или оставьте поле пустым.")
+        else:
+            with st.spinner("Получаем биты трёх источников..."):
+                st.session_state["runs"] = generate_comparison(
+                    int(count), int(repeats), hadamard=not without_h, base_seed=base_seed
+                )
+
+runs = st.session_state.get("runs")
+if not runs:
+    st.caption("Задайте параметры и запустите сравнение.")
+    st.stop()
+
+sample_size = len(runs[0].bits)
+run_count = max(run.number for run in runs)
+quantum_mode = next(run.mode for run in runs if run.source == "aer")
+st.caption(
+    f"Показаны сохранённые результаты: {sample_size} бит × {run_count} запуска на источник; "
+    f"Aer: {quantum_mode}. Изменение настроек применяется после новой генерации."
+)
+
+st.subheader("1. Схема и контроль")
+st.code("|0⟩ ── H ── M → 0 или 1" if quantum_mode.startswith("H") else
+        "|0⟩ ────── M → 0", language=None)
+st.caption(
+    "Каждый shot заново подготавливает |0⟩. После H идеальные вероятности 0 и 1 равны 1/2; "
+    "без H идеальное измерение даёт 0. Время Aer включает накладные расходы локального симулятора."
+)
+
+st.subheader("2. Битовая мозаика")
+source = st.selectbox("Источник мозаики", SOURCES, format_func=SOURCE_NAMES.get)
+number = st.selectbox("Номер запуска", range(1, run_count + 1))
+selected = next(run for run in runs if run.source == source and run.number == number)
+preview = selected.bits[:256]
+st.caption(
+    f"{SOURCE_NAMES[source]}, запуск {number}: первые {len(preview)} из {len(selected.bits)} бит "
+    "в исходном порядке; остальные доступны в файлах."
+)
+st.markdown(
+    "<style>.mosaic{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));"
+    "gap:3px;max-width:600px}.mosaic span{border-radius:4px;text-align:center;"
+    "padding:3px 0;font:600 12px monospace}.bit-0{background:#dbeafe;color:#17457b}"
+    ".bit-1{background:#156f77;color:white}</style>"
+    "<div class='mosaic'>" +
+    "".join(f"<span class='bit-{bit}'>{bit}</span>" for bit in preview) +
+    "</div>",
+    unsafe_allow_html=True,
+)
+
+st.subheader("3. Баланс и соседние биты")
+balance_rows = []
+metric_rows = []
+for run in runs:
+    summary = summarize(run.bits)
+    label = f"{SOURCE_NAMES[run.source]} · {run.number}"
+    balance_rows.append({
+        "Запуск": label,
+        "Нули, %": 100 * summary.zeros / sample_size,
+        "Единицы, %": 100 * summary.ones / sample_size,
+    })
+    metric_rows.append({
+        "Запуск": label,
+        "Самая длинная серия": summary.longest_streak,
+        "Корреляция соседей": (
+            f"{summary.lag1_correlation:.3f}"
+            if summary.lag1_correlation is not None else "не определена"
+        ),
+    })
+st.bar_chart(balance_rows, x="Запуск", y=["Нули, %", "Единицы, %"], stack=True)
+st.dataframe(metric_rows, hide_index=True, width="stretch")
+st.caption(
+    "Корреляция Пирсона между соседними битами не определена для постоянной "
+    "последовательности. Баланс и серии не доказывают криптографическую безопасность."
+)
+
+st.subheader("4. Время и разброс запусков")
+timing_rows = [{
+    "Запуск": f"{SOURCE_NAMES[run.source]} · {run.number}",
+    "Миллисекунды": run.elapsed_ms,
+} for run in runs]
+st.bar_chart(timing_rows, x="Запуск", y="Миллисекунды")
+st.caption("Фактическое локальное wall-time получения битов. Это не скорость аппаратного QPU.")
+
+st.subheader("Исходные данные")
+left, right = st.columns(2)
+with left:
+    st.download_button(
+        "Скачать TXT", export_txt(runs).encode("utf-8"),
+        file_name="bits.txt", mime="text/plain; charset=utf-8",
+    )
+with right:
+    st.download_button(
+        "Скачать CSV", export_csv(runs).encode("utf-8-sig"),
+        file_name="results.csv", mime="text/csv; charset=utf-8",
+    )
+st.caption("Экспорт включает все запуски, все биты, режим, источник, время и seed, где применимо.")
