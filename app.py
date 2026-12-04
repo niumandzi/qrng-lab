@@ -4,6 +4,7 @@ import streamlit as st
 
 from experiment import (
     MAX_BASE_SEED,
+    Run,
     SOURCES,
     export_csv,
     export_txt,
@@ -26,6 +27,11 @@ def read_base_seed(raw: str) -> int | None:
     if not 0 <= seed <= MAX_BASE_SEED:
         raise ValueError(f"Seed должен быть от 0 до {MAX_BASE_SEED}.")
     return seed
+
+
+def run_label(run: Run) -> str:
+    source = "Aer" if run.source == "aer" else run.source
+    return f"{source} №{run.number}"
 
 
 st.set_page_config(page_title="QRNG Lab", page_icon="⚛️", layout="wide")
@@ -73,19 +79,32 @@ if not runs:
 
 sample_size = len(runs[0].bits)
 run_count = max(run.number for run in runs)
-quantum_mode = next(run.mode for run in runs if run.source == "aer")
+aer_runs = [run for run in runs if run.source == "aer"]
+quantum_mode = aer_runs[0].mode
 st.caption(
     f"Показаны сохранённые результаты: {sample_size} бит × {run_count} запуска на источник; "
     f"Aer: {quantum_mode}. Изменение настроек применяется после новой генерации."
 )
 
 st.subheader("1. Схема и контроль")
-st.code("|0⟩ ── H ── M → 0 или 1" if quantum_mode.startswith("H") else
-        "|0⟩ ────── M → 0", language=None)
-st.caption(
-    "Каждый shot заново подготавливает |0⟩. После H идеальные вероятности 0 и 1 равны 1/2; "
-    "без H идеальное измерение даёт 0. Время Aer включает накладные расходы локального симулятора."
+ran_with_h = quantum_mode.startswith("H")
+aer_ones = sum(run.bits.count("1") for run in aer_runs)
+aer_bits = sum(len(run.bits) for run in aer_runs)
+schemes = (
+    ("С H", "|0⟩ ── H ── M → 0 или 1", True, "50%"),
+    ("Без H", "|0⟩ ────── M → 0", False, "0%"),
 )
+for column, (title, diagram, uses_h, ideal_share) in zip(st.columns(2), schemes):
+    with column.container(border=True):
+        st.markdown(f"**{title}**")
+        st.code(diagram, language=None)
+        if uses_h == ran_with_h:
+            st.metric("Доля единиц", f"{100 * aer_ones / aer_bits:.1f}%")
+            st.caption(f"Измерено в Aer · {aer_ones} из {aer_bits} бит по всем прогонам.")
+        else:
+            st.metric("Доля единиц", ideal_share)
+            st.caption("Теория идеальной схемы.")
+st.caption("Каждое измерение начинается с подготовки |0⟩.")
 
 st.subheader("2. Битовая мозаика")
 source = st.selectbox(
@@ -115,7 +134,7 @@ balance_rows = []
 metric_rows = []
 for run in runs:
     summary = summarize(run.bits)
-    label = f"{SOURCE_NAMES[run.source]} · {run.number}"
+    label = run_label(run)
     balance_rows.append({
         "Запуск": label,
         "Нули, %": 100 * summary.zeros / sample_size,
@@ -129,7 +148,10 @@ for run in runs:
             if summary.lag1_correlation is not None else "не определена"
         ),
     })
-st.bar_chart(balance_rows, x="Запуск", y=["Нули, %", "Единицы, %"], stack=True)
+st.bar_chart(
+    balance_rows, x="Запуск", y=["Нули, %", "Единицы, %"],
+    color=["#8BADBF", "#08796D"], stack=True,
+)
 st.dataframe(metric_rows, hide_index=True, width="stretch")
 st.caption(
     "Корреляция Пирсона между соседними битами не определена для постоянной "
@@ -138,7 +160,7 @@ st.caption(
 
 st.subheader("4. Время и разброс запусков")
 timing_rows = [{
-    "Запуск": f"{SOURCE_NAMES[run.source]} · {run.number}",
+    "Запуск": run_label(run),
     "Миллисекунды": run.elapsed_ms,
 } for run in runs]
 st.bar_chart(timing_rows, x="Запуск", y="Миллисекунды")

@@ -16,10 +16,20 @@ class AppSmokeTests(unittest.TestCase):
             "1. Схема и контроль", "2. Битовая мозаика",
             "3. Баланс и соседние биты", "4. Время и разброс запусков",
         ])
+        self.assertEqual(app.metric[1].value, "0%")
+        self.assertTrue(any("Измерено в Aer" in caption.value for caption in app.caption))
         self.assertEqual(app.selectbox(key="mosaic_source").value, "aer")
         app.selectbox(key="mosaic_source").select("random").run()
         self.assertFalse(app.exception)
         self.assertEqual(app.selectbox(key="mosaic_source").value, "random")
+
+        app.toggle[0].set_value(True)
+        app.button(key="generate").click().run(timeout=60)
+        self.assertFalse(app.exception)
+        self.assertEqual([metric.value for metric in app.metric], ["50%", "0.0%"])
+        self.assertIn("Измерено в Aer · 0 из 96 бит по всем прогонам.", [
+            caption.value for caption in app.caption
+        ])
 
 
 if __name__ == "__main__":
