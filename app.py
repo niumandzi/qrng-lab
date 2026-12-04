@@ -69,7 +69,7 @@ def show_live_demo() -> None:
         st.subheader("Битовая мозаика")
         st.caption(f"Первые {MOSAIC_SIZE} бит первого прогона с seed {seeds[0]}.")
         render_mosaic(samples[0][:MOSAIC_SIZE])
-    st.markdown("[Полное сравнение трёх источников](/)")
+    st.markdown("[Сравнение источников](/)")
 
 
 st.set_page_config(page_title="QRNG Lab", page_icon="⚛️", layout="wide")
@@ -78,11 +78,7 @@ if st.query_params.get("demo") == "1":
     st.stop()
 
 st.title("QRNG Lab")
-st.caption("Один кубит · три источника · исходные биты")
-st.info(
-    "Qiskit Aer исполняет квантовую схему на обычном компьютере. "
-    "Это классическая симуляция, а не физический QRNG."
-)
+st.caption("Сравнение источников случайных битов")
 
 with st.container(border=True):
     st.subheader("Настройка опыта")
@@ -109,7 +105,7 @@ with st.container(border=True):
         except ValueError:
             st.error(f"Укажите целое число от 0 до {MAX_BASE_SEED} или оставьте поле пустым.")
         else:
-            with st.spinner("Получаем биты трёх источников..."):
+            with st.spinner("Получаем биты для сравнения..."):
                 st.session_state["runs"] = generate_comparison(
                     int(count), int(repeats), hadamard=not without_h, base_seed=base_seed
                 )
