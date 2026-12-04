@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from experiment import generate_bits, generate_comparison
+from experiment import MAX_BASE_SEED, generate_bits, generate_comparison
 
 
 class GenerationTests(unittest.TestCase):
@@ -38,6 +39,14 @@ class GenerationTests(unittest.TestCase):
                 [None, None, None] if source == "secrets" else [73, 74, 75],
             )
         self.assertTrue(all(run.bits == "0" * 32 for run in runs if run.source == "aer"))
+
+    def test_automatic_random_base_seed_can_be_reused(self):
+        with patch("experiment.secrets.randbelow", return_value=MAX_BASE_SEED) as choose_seed:
+            automatic = generate_comparison(32, 2, hadamard=False)
+        choose_seed.assert_called_once_with(MAX_BASE_SEED + 1)
+        repeated = generate_comparison(32, 2, hadamard=False, base_seed=automatic[0].seed)
+        self.assertEqual(automatic[0].seed, MAX_BASE_SEED)
+        self.assertEqual([run.bits for run in automatic[:2]], [run.bits for run in repeated[:2]])
 
 
 if __name__ == "__main__":

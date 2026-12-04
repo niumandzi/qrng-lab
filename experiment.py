@@ -79,7 +79,7 @@ def generate_comparison(
         raise ValueError(f"base_seed must be between 0 and {MAX_BASE_SEED}")
 
     runs = []
-    random_seed_base = base_seed if base_seed is not None else secrets.randbits(31)
+    random_seed_base = base_seed if base_seed is not None else secrets.randbelow(MAX_BASE_SEED + 1)
     for source in SOURCES:
         for number in range(1, repeats + 1):
             if source == "random":
