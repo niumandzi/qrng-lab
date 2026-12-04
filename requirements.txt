@@ -1,3 +1,5 @@
 streamlit==1.66.1
-qiskit==2.5.0
+# Qiskit 2.5 wheels can crash on Streamlit reruns on Apple Silicon.
+qiskit==2.4.2; sys_platform == "darwin" and platform_machine == "arm64"
+qiskit==2.5.0; sys_platform != "darwin" or platform_machine != "arm64"
 qiskit-aer==0.17.2

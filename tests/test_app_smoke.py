@@ -16,6 +16,10 @@ class AppSmokeTests(unittest.TestCase):
             "1. Схема и контроль", "2. Битовая мозаика",
             "3. Баланс и соседние биты", "4. Время и разброс запусков",
         ])
+        self.assertEqual(app.selectbox(key="mosaic_source").value, "aer")
+        app.selectbox(key="mosaic_source").select("random").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.selectbox(key="mosaic_source").value, "random")
 
 
 if __name__ == "__main__":

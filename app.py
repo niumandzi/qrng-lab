@@ -88,7 +88,10 @@ st.caption(
 )
 
 st.subheader("2. Битовая мозаика")
-source = st.selectbox("Источник мозаики", SOURCES, format_func=SOURCE_NAMES.get)
+source = st.selectbox(
+    "Источник мозаики", SOURCES, index=SOURCES.index("aer"),
+    format_func=SOURCE_NAMES.get, key="mosaic_source",
+)
 number = st.selectbox("Номер запуска", range(1, run_count + 1))
 selected = next(run for run in runs if run.source == source and run.number == number)
 preview = selected.bits[:256]
