@@ -31,6 +31,27 @@ class AppSmokeTests(unittest.TestCase):
             caption.value for caption in app.caption
         ])
 
+    def test_live_demo_regenerates_aer_mosaic_when_h_is_disabled(self):
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_path), default_timeout=60)
+        app.query_params["demo"] = "1"
+        app.run()
+        self.assertFalse(app.exception)
+        mosaic = next(element.value for element in app.markdown if "class='mosaic'" in element.value)
+        self.assertIn("class='bit-0'", mosaic)
+        self.assertIn("class='bit-1'", mosaic)
+        self.assertGreater(float(app.metric[0].value.rstrip("%")), 0)
+
+        app.toggle(key="demo_hadamard").set_value(False).run()
+        self.assertFalse(app.exception)
+        mosaic = next(element.value for element in app.markdown if "class='mosaic'" in element.value)
+        self.assertNotIn("class='bit-1'", mosaic)
+        self.assertEqual(mosaic.count("class='bit-0'"), 256)
+        self.assertEqual(app.metric[0].value, "0.0%")
+        self.assertIn("Измерено в Aer · 0 из 3072 бит по всем прогонам.", [
+            caption.value for caption in app.caption
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

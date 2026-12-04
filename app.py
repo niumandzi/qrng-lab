@@ -8,6 +8,7 @@ from experiment import (
     SOURCES,
     export_csv,
     export_txt,
+    generate_bits,
     generate_comparison,
     summarize,
 )
@@ -18,6 +19,9 @@ SOURCE_NAMES = {
     "secrets": "Python secrets",
     "aer": "Qiskit Aer · симуляция",
 }
+DIAGRAM_WITH_H = "|0⟩ ── H ── M → 0 или 1"
+DIAGRAM_WITHOUT_H = "|0⟩ ────── M → 0"
+MOSAIC_SIZE = 256
 
 
 def read_base_seed(raw: str) -> int | None:
@@ -34,7 +38,45 @@ def run_label(run: Run) -> str:
     return f"{source} №{run.number}"
 
 
+def render_mosaic(preview: str) -> None:
+    tiles = "".join(f"<span class='bit-{bit}'>{bit}</span>" for bit in preview)
+    st.markdown(
+        "<style>.mosaic{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));"
+        "gap:3px;max-width:600px}.mosaic span{border-radius:4px;text-align:center;"
+        "padding:3px 0;font:600 12px monospace}.bit-0{background:#dbeafe;color:#17457b}"
+        ".bit-1{background:#156f77;color:white}</style>"
+        f"<div class='mosaic'>{tiles}</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def show_live_demo() -> None:
+    count = 1024
+    seeds = range(73, 76)
+    st.title("Один кубит, два опыта")
+    st.caption("Симуляция Qiskit Aer · 1 024 бита × 3 прогона · seed 73–75")
+    experiment, mosaic = st.columns(2, gap="medium")
+    with experiment.container(border=True):
+        st.subheader("Схема Aer")
+        hadamard = st.toggle("Вентиль Адамара H", value=True, key="demo_hadamard")
+        st.code(DIAGRAM_WITH_H if hadamard else DIAGRAM_WITHOUT_H, language=None)
+        samples = [generate_bits("aer", count, seed, hadamard=hadamard) for seed in seeds]
+        ones = sum(bits.count("1") for bits in samples)
+        total = count * len(samples)
+        st.metric("Измеренная доля единиц", f"{100 * ones / total:.1f}%")
+        st.caption(f"Измерено в Aer · {ones} из {total} бит по всем прогонам.")
+    with mosaic.container(border=True):
+        st.subheader("Битовая мозаика")
+        st.caption(f"Первые {MOSAIC_SIZE} бит первого прогона с seed {seeds[0]}.")
+        render_mosaic(samples[0][:MOSAIC_SIZE])
+    st.markdown("[Полное сравнение трёх источников](/)")
+
+
 st.set_page_config(page_title="QRNG Lab", page_icon="⚛️", layout="wide")
+if st.query_params.get("demo") == "1":
+    show_live_demo()
+    st.stop()
+
 st.title("QRNG Lab")
 st.caption("Один кубит · три источника · исходные биты")
 st.info(
@@ -91,8 +133,8 @@ ran_with_h = quantum_mode.startswith("H")
 aer_ones = sum(run.bits.count("1") for run in aer_runs)
 aer_bits = sum(len(run.bits) for run in aer_runs)
 schemes = (
-    ("С H", "|0⟩ ── H ── M → 0 или 1", True, "50%"),
-    ("Без H", "|0⟩ ────── M → 0", False, "0%"),
+    ("С H", DIAGRAM_WITH_H, True, "50%"),
+    ("Без H", DIAGRAM_WITHOUT_H, False, "0%"),
 )
 for column, (title, diagram, uses_h, ideal_share) in zip(st.columns(2), schemes):
     with column.container(border=True):
@@ -113,21 +155,12 @@ source = st.selectbox(
 )
 number = st.selectbox("Номер запуска", range(1, run_count + 1))
 selected = next(run for run in runs if run.source == source and run.number == number)
-preview = selected.bits[:256]
+preview = selected.bits[:MOSAIC_SIZE]
 st.caption(
     f"{SOURCE_NAMES[source]}, запуск {number}: первые {len(preview)} из {len(selected.bits)} бит "
     "в исходном порядке; остальные доступны в файлах."
 )
-st.markdown(
-    "<style>.mosaic{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));"
-    "gap:3px;max-width:600px}.mosaic span{border-radius:4px;text-align:center;"
-    "padding:3px 0;font:600 12px monospace}.bit-0{background:#dbeafe;color:#17457b}"
-    ".bit-1{background:#156f77;color:white}</style>"
-    "<div class='mosaic'>" +
-    "".join(f"<span class='bit-{bit}'>{bit}</span>" for bit in preview) +
-    "</div>",
-    unsafe_allow_html=True,
-)
+render_mosaic(preview)
 
 st.subheader("3. Баланс и соседние биты")
 balance_rows = []
