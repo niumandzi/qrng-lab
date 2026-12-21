@@ -1,4 +1,4 @@
-"""Cross-check the data used on slides 3 and 4 against the experiment report."""
+"""Cross-check the data used on slides 3 to 6 against the experiment report."""
 
 import json
 import unittest
@@ -22,6 +22,10 @@ class PresentationDataTests(unittest.TestCase):
         self.assertEqual(self.data["aer"]["control"], ["0" * 1024] * 3)
         positions = [[i for i, b in enumerate(run, 1) if b == "1"] for run in ibm["control"]]
         self.assertEqual(positions, [[], [943], [388, 687]])
+
+    def test_aer_comparison_with_different_seeds(self):
+        runs = self.data["aer"]["runs"]
+        self.assertEqual(sum(a == b for a, b in zip(runs[0], runs[1], strict=True)), 502)
 
     def test_totals_and_repeat_conditions(self):
         for name, ones, expected in (

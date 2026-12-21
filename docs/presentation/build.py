@@ -2,7 +2,7 @@
 
 import json
 from itertools import groupby
-from math import ceil, floor, sqrt
+from math import ceil, comb, floor, sqrt
 from pathlib import Path
 
 from reportlab import rl_config
@@ -190,6 +190,115 @@ def gate_page(c, source):
             mosaic(c, bits, 380+179*i, y, 152, pos == 1)
 
 
+def binomial_test(n, observed):
+    """Equal-tailed prediction limits and exact two-sided test for a fair bit."""
+    midpoint = n // 2
+    tail_limit = min(observed, n - observed)
+    denominator = 1 << n
+    cumulative = 0
+    boundary = None
+    weight = 1
+    for i in range(midpoint + 1):
+        cumulative += weight
+        if boundary is None and 40 * cumulative >= denominator:
+            boundary = i
+        if i == tail_limit:
+            tail = cumulative
+        weight = weight * (n - i) // (i + 1)
+    return boundary, n - boundary, min(1.0, 2 * tail / denominator)
+
+
+def balance(c, source):
+    bits = "".join(source["runs"])
+    n, ones = len(bits), bits.count("1")
+    mean = n // 2
+    low, high, p = binomial_test(n, ones)
+    page(c, "Проверка гипотезы",
+         "Предполагаем, что после H измерения независимы, а шансы получить 0 и 1 равны")
+    label(c, 53, 181, f"Число единиц в {number(n)} измерениях", 21, INK, True)
+    rect(c, 54, 207, 13, 13, "#55C6AD")
+    label(c, 78, 219, f"Около 95% опытов дают от {number(low)} до {number(high)} единиц",
+          16, TEXT, limit=500)
+
+    # Each bar gives the probability of one integer count. Use a single path
+    # per shaded region to avoid gaps between bars in different PDF readers.
+    left, right, base = 54, 570, 449
+    radius = max(2 * (mean - low), abs(ones - mean) + 10)
+    step = (right - left) / (2 * radius + 1)
+    peak = comb(n, mean)
+
+    def x(i):
+        return (left + right) / 2 + (i - mean) * step
+
+    def y(i):
+        return base - 159 * (comb(n, i) / peak)
+
+    for start, stop, color in [(mean-radius, low, "#BACDCE"), (low, high+1, "#55C6AD"),
+                               (high+1, mean+radius+1, "#BACDCE")]:
+        area = c.beginPath()
+        area.moveTo(x(start) - step/2, H-base)
+        for i in range(start, stop):
+            height = H-y(i)
+            area.lineTo(x(i)-step/2, height)
+            area.lineTo(x(i)+step/2, height)
+        area.lineTo(x(stop)-step/2, H-base)
+        area.close()
+        c.setFillColor(HexColor(color))
+        c.drawPath(area, stroke=0, fill=1)
+    line(c, left, base, right, base, "#8AA6A6")
+    for tick in (mean-radius, low, mean, high, mean+radius):
+        label(c, x(tick), base+25, number(tick), 15,
+              TEAL if tick in (low, high) else TEXT, tick in (low, high), "center")
+
+    # Place the labels on opposite sides, even when both counts are close.
+    c.setDash(4, 3)
+    line(c, x(mean), 264, x(mean), base, "#205F5B", 1.5)
+    c.setDash()
+    line(c, x(ones), 264, x(ones), base, INK, 2.4)
+    side = 1 if ones >= mean else -1
+    for index, direction, text, color in [
+        (mean, -side, "Среднее  " + number(mean), "#205F5B"),
+        (ones, side, "IBM  " + number(ones), INK),
+    ]:
+        label(c, x(index)+direction*8, 268, text, 16, color, True,
+              "left" if direction > 0 else "right")
+
+    label(c, 612, 181, "Точный биномиальный тест", 20, INK, True, limit=303)
+    label(c, 609, 275, ("p = " + dec(p, 3)) if p >= .001 else "p < 0,001",
+          51, TEAL, True, limit=300)
+    label(c, 612, 324, "Уровень значимости 5%", 18, TEXT)
+    verdict = (("Данные IBM согласуются", "с гипотезой о равных", "шансах получить 0 и 1.")
+               if p >= .05 else
+               ("Данные IBM противоречат", "гипотезе о равных шансах", "получить 0 и 1."))
+    for i, t in enumerate(verdict):
+        label(c, 612, 394+28*i, t, 21, INK, limit=303)
+
+
+def repetitions(c, data):
+    page(c, "Воспроизводимость последовательностей",
+         "Сравниваем два прогона схемы с H. Оранжевым выделены различия в первых 16 битах", True)
+    aer, ibm = data["aer"], data["ibm"]
+    seed_a, seed_b = aer["seeds"][:2]
+    pairs = [
+        ("Qiskit Aer", f"Оба раза seed {seed_a}", aer["runs"][0], aer["repeat"]),
+        ("Qiskit Aer", f"Сначала seed {seed_a}, затем {seed_b}", *aer["runs"][:2]),
+        ("IBM Quantum", "Прогоны 1 и 2", *ibm["runs"][:2]),
+    ]
+    label(c, 54, 174, "Условия", 16, MUTED)
+    label(c, 322, 174, "Первые 16 бит", 16, MUTED)
+    label(c, 909, 174, "Совпало из 1 024", 16, MUTED, align="right")
+    for j, (name, detail, a, b) in enumerate(pairs):
+        y = 190 + 104*j
+        line(c, 54, y, 909, y, "#284550")
+        label(c, 54, y+45, name, 23, WHITE, True)
+        label(c, 54, y+73, detail, 16, MUTED, limit=250)
+        for i, (u, v) in enumerate(zip(a[:16], b[:16])):
+            x = 329 + 22*i + 8*(i//4)
+            label(c, x, y+44, u, 24, MUTED, False, "center")
+            label(c, x, y+77, v, 24, AMBER if u != v else WHITE, True, "center")
+        label(c, 909, y+69, number(same(a, b)), 47, MINT, True, "right")
+
+
 def compare(c, data):
     page(c, "Сравнение источников", "Для random и Aer повторили запуск с seed 73. У secrets и IBM сравнили прогоны 1 и 2")
     short = {"random": "random", "secrets": "secrets", "aer": "Aer с H", "ibm": "IBM с H"}
@@ -274,7 +383,8 @@ def main():
     c.setCreator("QRNG Lab")
     c.setSubject("Биты в симуляторе Qiskit Aer и на процессоре IBM Quantum")
     for build, args in (
-        (cover, ()), (hypotheses, ()), (gate_page, (data["ibm"],)), (compare, (data,)),
+        (cover, ()), (hypotheses, ()), (gate_page, (data["ibm"],)),
+        (balance, (data["ibm"],)), (repetitions, (data,)), (compare, (data,)),
     ):
         build(c, *args)
         c.showPage()
