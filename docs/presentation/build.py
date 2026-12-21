@@ -1,258 +1,284 @@
-"""Build the QRNG Lab slides from the recorded measurements in results.json."""
+"""Build the QRNG Lab PDF offline from ordered, one-bit measurements."""
 
 import json
-from math import ceil, comb, floor
+from itertools import groupby
+from math import ceil, floor, sqrt
 from pathlib import Path
 
 from reportlab import rl_config
-from reportlab.graphics import renderPDF
-from reportlab.graphics.charts.lineplots import LinePlot
-from reportlab.graphics.shapes import Drawing
-from reportlab.graphics.widgets.markers import makeMarker
 from reportlab.lib.colors import HexColor
-from reportlab.lib.utils import simpleSplit
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-
 HERE = Path(__file__).resolve().parent
-WIDTH, HEIGHT = 960, 540
-PAPER, INK, SLATE = "#F1F7F6", "#102532", "#324758"
-NIGHT, WHITE, MUTED = "#081422", "#F4FAF9", "#C5DBDD"
-TEAL, MINT, RULE = "#08796D", "#64E6C7", "#B9D0CD"
-COLORS = (TEAL, "#BA530E", "#3864B0", "#8B4296")
-MARKERS = ("FilledCircle", "FilledDiamond", "FilledSquare", "FilledTriangle")
-
-
-def fonts():
-    families = [
-        (Path("/System/Library/Fonts/Supplemental"), "Arial", "Arial Bold"),
-        (Path("C:/Windows/Fonts"), "arial", "arialbd"),
-        (Path("/usr/share/fonts/truetype/liberation2"), "LiberationSans-Regular", "LiberationSans-Bold"),
-        (Path("/usr/share/fonts/truetype/dejavu"), "DejaVuSans", "DejaVuSans-Bold"),
-    ]
-    for directory, regular, bold in families:
-        if (directory / (regular + ".ttf")).exists():
-            for alias, face in [("Body", regular), ("Bold", bold)]:
-                pdfmetrics.registerFont(TTFont(alias, str(directory / (face + ".ttf"))))
-            return
-    raise RuntimeError("Install Arial or Liberation Sans to build the slides.")
+W, H = 960, 540
+INK, TEXT, PAPER = "#0A2030", "#354F5E", "#F5F9F8"
+NIGHT, WHITE, MUTED = "#06131F", "#F7FCFB", "#B6CDCF"
+TEAL, MINT, AMBER = "#00796C", "#58E8BF", "#FFB568"
+HAIR, ZERO = "#C4D8D6", "#37576B"
+PALETTE = ("#4F5DA8", "#BF531F", "#008474", "#9E357D", "#485F6E")
 
 
 def number(n):
     return f"{n:,}".replace(",", " ")
 
 
-def decimal(value, digits):
-    return f"{value:.{digits}f}".replace(".", ",")
+def dec(v, digits=2):
+    return f"{v:.{digits}f}".replace(".", ",")
 
 
-def balance_p_value(ones, total):
-    """Two-sided exact test under P(1) = 1/2, using the symmetry of the two tails."""
-    smaller_count = min(ones, total - ones)
-    tail = sum(comb(total, k) for k in range(smaller_count + 1))
-    return min(1.0, 2 * tail / (2 ** total))
+def same(a, b):
+    return sum(i == j for i, j in zip(a, b, strict=True))
 
 
-def label(c, x, y, value, size, color=INK, bold=False, *, width=None, right=False):
-    font = "Bold" if bold else "Body"
-    lines = simpleSplit(value, font, size, width) if width else [value]
+def stats(bits):
+    longest = max(len(list(g)) for _, g in groupby(bits))
+    a, b = bits[:-1], bits[1:]
+    x, y = a.count("1"), b.count("1")
+    n = len(a)
+    denominator = sqrt(x * y * (n-x) * (n-y))
+    both = sum(i == j == "1" for i, j in zip(a, b))
+    return longest, (both*n - x*y) / denominator if denominator else None
+
+
+def label(c, x, y, text, size, color=INK, bold=False, align="left", limit=None):
+    font = "Bold" if bold else "Regular"
+    length = pdfmetrics.stringWidth(text, font, size)
+    left = x - length * {"left": 0, "right": 1, "center": .5}[align]
+    if left < 0 or left + length > W or y > H-3 or (limit and length > limit):
+        raise ValueError(f"{text} does not fit ({length:.1f} pt at {x}, {y})")
     c.setFillColor(HexColor(color))
     c.setFont(font, size)
-    draw = c.drawRightString if right else c.drawString
-    for line in lines:
-        length = pdfmetrics.stringWidth(line, font, size)
-        if length > (x if right else WIDTH - x) or y > HEIGHT - 5:
-            raise ValueError(f"Text outside slide: {line}")
-        draw(x, HEIGHT - y, line)
-        y += size * 1.26
+    c.drawString(left, H-y, text)
 
 
-def block(c, x, y, w, h, color):
+def rect(c, x, y, w, h, color):
     c.setFillColor(HexColor(color))
-    c.rect(x, HEIGHT - y - h, w, h, fill=1, stroke=0)
+    c.rect(x, H-y-h, w, h, stroke=0, fill=1)
 
 
-def slide(c, title, subtitle="", *, dark=False):
-    block(c, 0, 0, WIDTH, HEIGHT, NIGHT if dark else PAPER)
-    label(c, 54, 82, title, 37, WHITE if dark else INK, True)
+def line(c, x, y, xx, yy, color, weight=1):
+    c.setStrokeColor(HexColor(color))
+    c.setLineWidth(weight)
+    c.line(x, H-y, xx, H-yy)
+
+
+def page(c, title, subtitle="", dark=False):
+    rect(c, 0, 0, W, H, NIGHT if dark else PAPER)
+    label(c, 51, 74, title, 38, WHITE if dark else INK, True, limit=862)
     if subtitle:
-        label(c, 55, 125, subtitle, 20, MUTED if dark else SLATE)
+        label(c, 53, 114, subtitle, 19, MUTED if dark else TEXT, limit=855)
 
 
 def cover(c):
-    block(c, 0, 0, WIDTH, HEIGHT, "#06131F")
+    # The opening slide keeps the original faces, coordinates and illustration.
+    folder = Path("/System/Library/Fonts/Supplemental")
+    faces = [folder / "Arial.ttf", folder / "Arial Bold.ttf"]
+    if not all(p.is_file() for p in faces):
+        faces = [Path("C:/Windows/Fonts") / f for f in ("arial.ttf", "arialbd.ttf")]
+    regular, bold = "Regular", "Bold"
+    if all(p.is_file() for p in faces):
+        regular, bold = "CoverText", "CoverTitle"
+        for font, path in zip((regular, bold), faces):
+            pdfmetrics.registerFont(TTFont(font, str(path)))
+    rect(c, 0, 0, W, H, NIGHT)
     c.drawImage(str(HERE / "qubit.jpg"), 489, 0, width=471, height=540)
-    block(c, 55, 152, 52, 4, MINT)
-    label(c, 52, 244, "QRNG Lab", 68, WHITE, True)
-    label(c, 55, 303, "Сравнение источников", 29, MUTED)
-    label(c, 55, 338, "случайных битов", 29, MUTED)
-    label(c, 55, 474, "Streamlit и Qiskit Aer", 16, MINT)
+    rect(c, 55, 152, 52, 4, "#64E6C7")
+    for x, y, text, font, size, color in [
+        (52, 244, "QRNG Lab", bold, 68, "#F4FAF9"),
+        (55, 303, "Сравнение источников", regular, 29, "#C5DBDD"),
+        (55, 338, "случайных битов", regular, 29, "#C5DBDD"),
+        (55, 474, "Streamlit и Qiskit Aer", regular, 16, "#64E6C7"),
+    ]:
+        c.setFont(font, size)
+        c.setFillColor(HexColor(color))
+        c.drawString(x, H-y, text)
 
 
 def hypotheses(c):
-    slide(c, "Повторится ли последовательность битов?")
-    label(c, 55, 164, "01010101", 42, TEAL, True)
-    label(c, 287, 142, "Чередуем нули и единицы. Их поровну, а следующий бит мы знаем заранее.", 21, SLATE, width=590)
-    for x, title, body in [
-        (55, "Гипотеза 1. Симулятор Aer",
-         "Если повторить запуск с тем же начальным числом (seed), совпадут все 1 024 бита."),
-        (500, "Гипотеза 2. Процессор IBM",
-         "Если дважды запустить схему на одном физическом кубите, из 1 024 бит совпадут примерно 512."),
+    page(c, "Гипотезы")
+    # Keep the entire computer in frame within the portrait crop.
+    c.saveState()
+    clip = c.beginPath()
+    clip.rect(518, 0, W-518, H)
+    c.clipPath(clip, stroke=0)
+    c.drawImage(str(HERE / "ibm-one.jpg"), 739 - 654*H/888, 0, width=1280*H/888, height=H)
+    c.restoreState()
+    label(c, 53, 120, "В ряду 01010101 нулей и единиц поровну,", 19.5, TEXT, limit=433)
+    label(c, 53, 146, "хотя следующий бит легко угадать.", 19.5, TEXT, limit=433)
+    for y, title, lines in [
+        (211, "Доля единиц", (
+            "После вентиля Адамара (H) ожидаем",
+            "около 50% единиц. Без H симулятор Aer",
+            "выдаст только нули, а на процессоре IBM",
+            "возможны редкие единицы.",
+        )),
+        (375, "Повторный запуск", (
+            "Если сохранить начальное число (seed),",
+            "random и Aer повторят все 1 024 бита.",
+            "Для secrets и для IBM с H ожидаем",
+            "около 512 совпадений из 1 024.",
+        )),
     ]:
-        block(c, x, 219, 405, 1.5, "#9DBFBA")
-        label(c, x, 261, title, 24, INK, True)
-        label(c, x, 305, body, 21, SLATE, width=404)
-    block(c, 55, 428, 850, 60, INK)
-    label(c, 71, 465, "После вентиля Адамара (H) в обоих опытах ожидаем около 50% единиц.", 19, WHITE, True)
+        label(c, 53, y, title, 26, TEAL, True, limit=433)
+        for i, t in enumerate(lines):
+            label(c, 53, y+36+26*i, t, 19.5, TEXT, limit=438)
+    label(c, 739, 521, "IBM Research, CC BY 2.0, фрагмент", 10.5, WHITE, align="center")
+    c.linkURL("https://commons.wikimedia.org/wiki/File:IBM_Q_system_(Fraunhofer_2).jpg",
+              (636, 13, 726, 31), relative=0, thickness=0)
+    c.linkURL("https://creativecommons.org/licenses/by/2.0/",
+              (726, 13, 848, 31), relative=0, thickness=0)
 
 
-def method(c, sources):
-    slide(c, "Как мы сравнивали источники",
-          "Сначала посчитали единицы, затем повторили опыт и сравнили биты по позициям")
-    block(c, 55, 161, 265, 248, INK)
-    label(c, 75, 197, "Для каждого источника", 16, MUTED, True)
-    label(c, 75, 252, "1 024 бита", 37, WHITE, True)
-    label(c, 75, 285, "в каждом прогоне", 16, MUTED)
-    label(c, 75, 332, "3 прогона", 28, MINT, True)
-    label(c, 75, 368, "Для random и Aer задали seed 73, 74 и 75.", 16, MUTED, width=220)
-    row = 249 / len(sources)
-    for i, source in enumerate(sources):
-        y = 161 + i * row
-        block(c, 360, y, 545, 1, RULE)
-        label(c, 360, y + row / 2 + 6, source["name"], 21, INK, True)
-        label(c, 541, y + row / 2 - 5, source["description"], 16, SLATE, width=366)
-    block(c, 55, 432, 850, 1, RULE)
-    label(c, 55, 471, "Для контроля в Aer измерили кубит в исходном состоянии без вентиля H.", 19, INK, True)
+def circuit(c, y, gate):
+    # Computational basis ket. The right angle uses two strokes because Onest
+    # lacks U+27E9. The rest of the diagram remains selectable text.
+    label(c, 53, y+7, "|0", 21, WHITE)
+    line(c, 74, y-11, 80, y-1, WHITE, 1.5)
+    line(c, 80, y-1, 74, y+9, WHITE, 1.5)
+    line(c, 94, y, 191, y, "#7199A5", 1.5)
+    if gate:
+        rect(c, 119, y-17, 34, 34, "#1C3C47")
+        label(c, 136, y+7, "H", 20, MINT, True, "center")
+    rect(c, 191, y-17, 125, 34, "#1C3C47")
+    label(c, 253.5, y+5, "Измерение", 16, WHITE, align="center")
 
 
-def control(c):
-    slide(c, "Как вентиль H меняет результат",
-          "В первом прогоне Aer мы провели по 1 024 измерения с H и без него", dark=True)
-    c.drawImage(str(HERE / "aer.png"), 0, 0, width=960, height=390)
+def mosaic(c, bits, x, y, size, control):
+    """32 by 32 binary heat map in acquisition order. Ring rare control ones."""
+    step = size / 32
+    for bit, color in (("0", ZERO), ("1", AMBER if control else MINT)):
+        cells = c.beginPath()
+        for i, b in enumerate(bits):
+            if b == bit:
+                cells.rect(x+i%32*step, H-y-(i//32+1)*step, step-.6, step-.6)
+        c.setFillColor(HexColor(color))
+        c.drawPath(cells, fill=1, stroke=0)
+    if control and bits.count("1") <= 12:
+        for i, b in enumerate(bits):
+            if b == "1":
+                c.setLineWidth(1.6)
+                c.setStrokeColor(HexColor(AMBER))
+                c.circle(x+(i%32+.5)*step-.3, H-y-(i//32+.5)*step-.3, 7, fill=0, stroke=1)
 
 
-def chart(c, sources):
-    data = [[(i, 100 * k / s["shots"]) for i, k in enumerate(s["ones"], 1)] for s in sources]
-    values = [y for series in data for _, y in series]
-    slide(c, "Сравнение источников",
-          f"За три прогона доля единиц менялась от {decimal(min(values), 1)}% до {decimal(max(values), 1)}%")
-    label(c, 55, 167, "Доля единиц по прогонам", 19, INK, True)
-    label(c, 631, 167, "Серии и корреляция", 19, INK, True)
-    plot = LinePlot()
-    plot.x, plot.y, plot.width, plot.height = 47, 33, 438, 175
-    plot.data = data + [[(1, 50), (3, 50)]]
-    plot.xValueAxis.valueMin, plot.xValueAxis.valueMax = 1, 3
-    plot.xValueAxis.valueSteps = [1, 2, 3]
-    plot.xValueAxis.labelTextFormat = lambda x: f"Прогон {int(x)}"
-    axis = plot.yValueAxis
-    axis.valueMin = min(46, 2 * floor(min(values) / 2))
-    axis.valueMax = max(54, 2 * ceil(max(values) / 2))
-    axis.valueStep = max(2, ceil((axis.valueMax - axis.valueMin) / 5))
-    axis.labelTextFormat = "%d%%"
-    axis.visibleGrid = True
-    axis.gridStrokeColor = HexColor("#C8DCDA")
-    for axis in (plot.xValueAxis, plot.yValueAxis):
-        axis.labels.fontName, axis.labels.fontSize = "Body", 13
-        axis.labels.fillColor = HexColor(SLATE)
-        axis.strokeColor = HexColor(RULE)
-        axis.visibleTicks = False
-    x = 55
-    for i, source in enumerate(sources):
-        style = plot.lines[i]
-        style.strokeColor, style.strokeWidth = HexColor(COLORS[i]), 1.8
-        style.symbol = makeMarker(MARKERS[i])
-        style.symbol.size = 7
-        style.symbol.fillColor = style.symbol.strokeColor = style.strokeColor
-        name = source["name"].removeprefix("Python ")
-        block(c, x, 189, 14, 4, COLORS[i])
-        label(c, x + 20, 196, name, 14, SLATE)
-        x += 41 + pdfmetrics.stringWidth(name, "Body", 14)
-    plot.lines[len(data)].strokeColor = HexColor("#718891")
-    plot.lines[len(data)].strokeDashArray = [4, 3]
-    plot.lines[len(data)].symbol = None
-    drawing = Drawing(535, 225)
-    drawing.add(plot)
-    renderPDF.draw(drawing, c, 61, HEIGHT - 435)
-    block(c, 606, 151, 1, 270, RULE)
-    label(c, 631, 210, "Источник", 14, SLATE, True)
-    label(c, 813, 210, "Серия", 14, SLATE, True, right=True)
-    label(c, 905, 210, "Макс. |r|", 14, SLATE, True, right=True)
-    for i, source in enumerate(sources):
-        y = 222 + 36 * i
-        block(c, 631, y, 274, 1, RULE)
-        runs, corr = source.get("longest_runs"), source.get("lag1")
-        span = f"{min(runs)}–{max(runs)}" if runs else "н/д"
-        largest = decimal(max(map(abs, corr)), 3) if corr else "н/д"
-        label(c, 631, y + 24, source["name"].removeprefix("Python "), 16)
-        label(c, 813, y + 24, span, 16, right=True)
-        label(c, 905, y + 24, largest, 16, right=True)
-    label(c, 631, 385, "Для каждого прогона нашли самую длинную серию одинаковых битов и корреляцию соседних битов r.", 14, SLATE, width=277)
-    block(c, 55, 443, 850, 1, RULE)
-    label(c, 55, 485, "Без вентиля H в Aer все 3 072 измерения дали ноль.", 20, TEAL, True)
+def gate_page(c, source):
+    page(c, "Вентиль Адамара на процессоре IBM",
+         f'{source["backend"]}, кубит № {source["qubit"]}', True)
+    label(c, 292, 114, "Job ID  " + source["job"], 15, MUTED, limit=361)
+    c.linkURL("https://quantum.cloud.ibm.com/workloads", (290, H-122, 559, H-94), thickness=0)
+    for i, (color, text) in enumerate([(ZERO, "0"), (MINT, "1 с H"), (AMBER, "1 без H")]):
+        x = (696, 748, 828)[i]
+        rect(c, x, 102, 11, 11, color)
+        label(c, x+18, 114, text, 15, MUTED)
+    for i in range(3):
+        label(c, 456+179*i, 158, f"Прогон {i+1}", 16, MUTED, align="center")
+    for pos, key in enumerate(("runs", "control")):
+        y = 172 + 172*pos
+        runs = source[key]
+        circuit(c, y+21, pos == 0)
+        total = sum(map(len, runs))
+        ones = sum(r.count("1") for r in runs)
+        accent = MINT if not pos else AMBER if ones else WHITE
+        label(c, 50, y+103, dec(100*ones/total) + "%", 55, accent, True, limit=295)
+        word = "единиц"
+        if ones % 100 not in (11, 12, 13, 14):
+            word = {1: "единица", 2: "единицы", 3: "единицы", 4: "единицы"}.get(ones % 10, word)
+        label(c, 54, y+137, f"{number(ones)} {word} из {number(total)}", 19, WHITE)
+        for i, bits in enumerate(runs):
+            mosaic(c, bits, 380+179*i, y, 152, pos == 1)
 
 
-def conclusions(c, sources):
-    slide(c, "В Aer совпали все 3 072 бита",
-          "Для random и Aer мы повторили прогоны с теми же seed. У secrets задать seed нельзя",
-          dark=True)
-    columns = [55, 400, 565, 702, 905]
-    headings = ["Источник", "Единиц", "Доля единиц", "p-значение", "Совпадения"]
-    for i, heading in enumerate(headings):
-        label(c, columns[i], 180, heading, 17, MUTED, True, right=i > 0)
-    row = 181 / len(sources)
-    deviations = []
-    for j, source in enumerate(sources):
-        y = 197 + row * j
-        block(c, 55, y, 850, 1, "#335765")
-        total = source["shots"] * len(source["ones"])
-        ones = sum(source["ones"])
-        matches = source.get("matches")
-        repeated = f"{number(sum(matches))} из {number(total)}" if matches else "н/д"
-        p = balance_p_value(ones, total)
-        if p < 0.05:
-            deviations.append(source["name"])
-        values = [source["name"], f"{number(ones)} из {number(total)}",
-                  decimal(100 * ones / total, 2) + "%", decimal(p, 3) if p >= 0.001 else "< 0,001", repeated]
-        highlight = source["name"] == "Qiskit Aer"
-        for i, value in enumerate(values):
-            label(c, columns[i], y + row / 2 + 7, value, 20, MINT if highlight else WHITE,
-                  highlight or i == 0, right=i > 0)
-    block(c, 55, 378, 850, 1, "#335765")
-    if deviations:
-        finding = "Значимое отклонение от 50% при p < 0,05 у " + ", ".join(deviations) + "."
-    else:
-        finding = "Точный биномиальный тест не выявил значимых отклонений от 50% при пороге 0,05."
-    label(c, 55, 417, finding, 17, MUTED, width=850)
-    label(c, 55, 483, "По доле единиц нельзя понять, удастся ли предсказать следующий бит.", 21, WHITE, True)
+def compare(c, data):
+    page(c, "Сравнение источников", "Для random и Aer повторили запуск с seed 73. У secrets и IBM сравнили прогоны 1 и 2")
+    short = {"random": "random", "secrets": "secrets", "aer": "Aer с H", "ibm": "IBM с H"}
+    names = [short.get(key, s["name"]) for key, s in data.items()]
+    values = [[100*b.count("1")/len(b) for b in s["runs"]] for s in data.values()]
+    label(c, 54, 186, "Доля единиц по прогонам", 21, INK, True)
+    label(c, 459, 186, "Три прогона по 1 024 бита", 21, INK, True)
+    xx = 54
+    for name, color in zip(names, PALETTE):
+        line(c, xx, 219, xx+16, 219, color, 3.5)
+        label(c, xx+22, 224, name, 14, TEXT)
+        xx += 39 + pdfmetrics.stringWidth(name, "Regular", 14)
+    xs = (102, 254, 406)
+    minimum = min(46, 2 * floor(min(map(min, values))/2))
+    maximum = max(54, 2 * ceil(max(map(max, values))/2))
+    def cy(v):
+        return 448 - (v-minimum)*186/(maximum-minimum)
+    for tick in range(minimum, maximum+1, 2):
+        label(c, 92, cy(tick)+5, f"{tick}%", 14, TEXT, align="right")
+        if tick == 50:
+            c.setDash(4, 3)
+        line(c, xs[0], cy(tick), xs[-1], cy(tick), "#718D90" if tick == 50 else HAIR)
+        c.setDash()
+    for i, x in enumerate(xs):
+        label(c, x, 477, f"Прогон {i+1}", 15, TEXT, align="center")
+    for series, color in zip(values, PALETTE):
+        for i in (0, 1):
+            line(c, xs[i], cy(series[i]), xs[i+1], cy(series[i+1]), color, 2.1)
+    for i, (series, color) in enumerate(zip(values, PALETTE)):
+        for x, v in zip(xs, series):
+            y = cy(v)
+            c.setFillColor(HexColor(color))
+            if i == 1:
+                rect(c, x-4, y-4, 8, 8, color)
+            elif i == 2:
+                c.saveState()
+                c.translate(x,H-y)
+                c.rotate(45)
+                c.rect(-3.5,-3.5,7,7,fill=1,stroke=0)
+                c.restoreState()
+            else:
+                c.circle(x, H-y, 4 if i == 0 else 3.5, stroke=0, fill=1)
+    # "Совпало" uses a real seeded repeat for random and Aer. The two
+    # unseeded sources use the first two runs from the same report.
+    columns = (459, 641, 722, 808, 909)
+    for i, title in enumerate(("Источник", "Единиц", "Серия", "Макс. |r|", "Совпало")):
+        label(c, columns[i], 240, title, 14.5, TEXT, True, "right" if i else "left")
+    step = 191/len(data)
+    for i, s in enumerate(data.values()):
+        name = s["name"]
+        y = 257+i*step
+        line(c, 459, y, 909, y, HAIR)
+        longest, correlations = zip(*(stats(b) for b in s["runs"]))
+        span = f"{min(longest)}–{max(longest)}"
+        r = dec(max(map(abs, correlations)), 3) if None not in correlations else "н/д"
+        bits = "".join(s["runs"])
+        share = dec(100 * bits.count("1") / len(bits)) + "%"
+        matches = same(s["runs"][0], s.get("repeat", s["runs"][1]))
+        for j, value in enumerate((name, share, span, r, number(matches))):
+            label(c, columns[j], y+step/2+6, value, 16,
+                  TEAL if j == 4 else INK, j == 4, "right" if j else "left",
+                  limit=(119, 62, 70, 75, 92)[j])
+    line(c, 459, 448, 909, 448, HAIR)
 
 
 def main():
-    fonts()
     rl_config.useA85 = False
-    sources = json.loads((HERE / "results.json").read_text(encoding="utf-8"))
-    if not 1 <= len(sources) <= len(COLORS):
-        raise ValueError("This page layout supports up to four sources.")
-    for source in sources:
-        if len(source["ones"]) != 3 or source["shots"] != 1024:
-            raise ValueError("Use three 1024-shot runs per source for this comparison.")
-        for key in ("ones", "matches"):
-            counts = source.get(key)
-            if counts is not None and (len(counts) != 3 or any(n < 0 or n > 1024 for n in counts)):
-                raise ValueError(f"Invalid {key} for {source['name']}")
-    canvas = Canvas(str(HERE.parent / "QRNG-Lab.pdf"), pagesize=(WIDTH, HEIGHT))
-    canvas.setTitle("QRNG Lab")
-    canvas.setAuthor("Cpp-Gleb")
-    canvas.setCreator("QRNG Lab")
-    canvas.setSubject("Сравнение источников случайных битов")
-    for render, args in [
-        (cover, ()), (hypotheses, ()), (method, (sources,)),
-        (control, ()), (chart, (sources,)), (conclusions, (sources,)),
-    ]:
-        render(canvas, *args)
-        canvas.showPage()
-    canvas.save()
+    for face in ("Regular", "Bold"):
+        pdfmetrics.registerFont(TTFont(face, str(HERE / "fonts" / f"Onest-{face}.ttf")))
+    data = json.loads((HERE / "results.json").read_text(encoding="utf-8"))
+    if not {"aer", "random", "secrets", "ibm"}.issubset(data) or len(data) > len(PALETTE):
+        raise ValueError("Check number of chart series")
+    for key, s in data.items():
+        if key in ("random", "aer") and (s["seeds"][0] != 73 or s["repeat"] != s["runs"][0]):
+            raise ValueError(f"Check seed 73 repeat for {key}")
+        for group in (["runs", "control"] if key in ("aer", "ibm") else ["runs"]):
+            if len(s[group]) != 3 or any(len(b)!=1024 or set(b)-set("01") for b in s[group]):
+                raise ValueError(f"Bad measurements: {key} {group}")
+    c = Canvas(str(HERE.parent/"QRNG-Lab.pdf"), pagesize=(W,H), initialFontName="Regular", pageCompression=1)
+    c.setTitle("QRNG Lab")
+    c.setAuthor("Cpp-Gleb")
+    c.setCreator("QRNG Lab")
+    c.setSubject("Биты в симуляторе Qiskit Aer и на процессоре IBM Quantum")
+    for build, args in (
+        (cover, ()), (hypotheses, ()), (gate_page, (data["ibm"],)), (compare, (data,)),
+    ):
+        build(c, *args)
+        c.showPage()
+    c.save()
 
 
 if __name__ == "__main__":
