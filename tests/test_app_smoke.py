@@ -1,56 +1,58 @@
-import unittest
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+APP = Path(__file__).resolve().parents[1] / "app.py"
+
 
 class AppSmokeTests(unittest.TestCase):
-    def test_generate_comparison_shows_all_four_blocks(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_path), default_timeout=60).run()
-        self.assertFalse(app.exception)
-        app.number_input(key="sample_size").set_value(32).run()
-        app.button(key="generate").click().run(timeout=60)
-        self.assertFalse(app.exception)
-        self.assertEqual([heading.value for heading in app.subheader if heading.value[0].isdigit()], [
-            "1. Схема и контроль", "2. Битовая мозаика",
-            "3. Баланс и соседние биты", "4. Время и разброс запусков",
-        ])
-        self.assertEqual(app.metric[1].value, "0%")
-        self.assertTrue(any("Измерено в Aer" in caption.value for caption in app.caption))
-        self.assertEqual(app.selectbox(key="mosaic_source").value, "aer")
-        app.selectbox(key="mosaic_source").select("random").run()
-        self.assertFalse(app.exception)
-        self.assertEqual(app.selectbox(key="mosaic_source").value, "random")
-
-        app.toggle[0].set_value(True)
-        app.button(key="generate").click().run(timeout=60)
-        self.assertFalse(app.exception)
-        self.assertEqual([metric.value for metric in app.metric], ["50%", "0.0%"])
-        self.assertIn("Измерено в Aer · 0 из 96 бит по всем прогонам.", [
-            caption.value for caption in app.caption
-        ])
-
-    def test_live_demo_regenerates_aer_mosaic_when_h_is_disabled(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_path), default_timeout=60)
-        app.query_params["demo"] = "1"
+    def test_local_comparison_waits_for_start(self):
+        app = AppTest.from_file(str(APP), default_timeout=60)
+        app.query_params["demo"] = "0"
         app.run()
+        app.number_input(key="sample_size").set_value(32).run()
+        self.assertFalse(app.metric)
+        app.button(key="generate").click().run()
         self.assertFalse(app.exception)
-        mosaic = next(element.value for element in app.markdown if "class='mosaic'" in element.value)
-        self.assertIn("class='bit-0'", mosaic)
-        self.assertIn("class='bit-1'", mosaic)
-        self.assertGreater(float(app.metric[0].value.rstrip("%")), 0)
-
+        self.assertEqual(len(app.dataframe[0].value), 9)
+        self.assertEqual(len(app.get("image")), 3)
         app.toggle(key="demo_hadamard").set_value(False).run()
-        self.assertFalse(app.exception)
-        mosaic = next(element.value for element in app.markdown if "class='mosaic'" in element.value)
-        self.assertNotIn("class='bit-1'", mosaic)
-        self.assertEqual(mosaic.count("class='bit-0'"), 256)
-        self.assertEqual(app.metric[0].value, "0.0%")
-        self.assertIn("Измерено в Aer · 0 из 3072 бит по всем прогонам.", [
-            caption.value for caption in app.caption
-        ])
+        self.assertTrue(app.session_state["result"][3])
+        app.button(key="generate").click().run()
+        self.assertEqual(app.metric[2].value, "0,00%")
+        self.assertEqual(len(app.dataframe[0].value), 3)
+        self.assertEqual(app.dataframe[1].value["Единицы"].tolist()[-3:], [0, 0, 0])
+
+    def test_replay_does_not_send_jobs(self):
+        with TemporaryDirectory() as temp, patch("experiment.QPU_DIR", Path(temp)), \
+                patch("hardware.connect") as connect:
+            record = dict(backend="test", qubit=1, job_id="sample", shots=32, repeats=1,
+                          timestamps={"finished": "test"}, samples=[
+                              dict(mode="H", run=1, bits="10"*16),
+                              dict(mode="control", run=1, bits="0"*32),
+                          ])
+            (Path(temp) / "sample.json").write_text(json.dumps(record))
+            app = AppTest.from_file(str(APP), default_timeout=60).run()
+            app.segmented_control(key="mode").set_value("Запись IBM").run()
+            app.button(key="generate").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[5].value, "50,00%")
+            app.toggle(key="demo_hadamard").set_value(False).run()
+            self.assertEqual(app.metric[5].value, "50,00%")
+            app.button(key="generate").click().run()
+            self.assertEqual(app.metric[5].value, "0,00%")
+            self.assertTrue(any("тоже получились только нули" in m.value for m in app.markdown))
+            record["samples"][1]["bits"] = "1" + "0" * 31
+            (Path(temp) / "sample.json").write_text(json.dumps(record))
+            app.button(key="generate").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("**1 из 32**" in m.value for m in app.markdown))
+            self.assertFalse(any("тоже получились только нули" in m.value for m in app.markdown))
+            connect.assert_not_called()
 
 
 if __name__ == "__main__":

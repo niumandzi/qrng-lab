@@ -2,10 +2,23 @@ import csv
 from io import StringIO
 import unittest
 
-from experiment import Run, export_csv, export_txt
+from experiment import Run, export_csv, export_txt, hardware_runs
 
 
 class ExportTests(unittest.TestCase):
+    def test_hardware_exports_keep_shot_order_and_do_not_invent_per_run_times(self):
+        record = {"shots": 1024, "backend": "test", "qubit": 6, "job_id": "example",
+                  "timestamps": {"finished": "test"},
+                  "samples": [{"mode": "H", "run": i, "bits": "01" * 512} for i in range(1, 4)]}
+        runs = hardware_runs(record, True)
+        rows = list(csv.DictReader(StringIO(export_csv(runs))))
+        self.assertEqual("".join(row["bit"] for row in rows), "01" * 1536)
+        self.assertEqual(rows[0]["elapsed_ms"], "")
+        self.assertIn("job=example", export_txt(runs))
+        record["samples"][0]["bits"] = "01"
+        with self.assertRaises(ValueError):
+            hardware_runs(record, True)
+
     def test_exports_preserve_each_bit_and_provenance(self):
         runs = [
             Run("random", 1, "010", "2026-10-22T10:00:00+00:00", 1.25,

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from importlib.metadata import version
 from io import StringIO
 from math import sqrt
+from pathlib import Path
 from random import Random
 import secrets
 from time import perf_counter
@@ -14,6 +15,7 @@ from qiskit import QuantumCircuit
 from qiskit_aer import AerSimulator
 
 
+QPU_DIR = Path(__file__).resolve().parent / "qpu"
 SOURCES = ("random", "secrets", "aer")
 MAX_BITS = 8192
 MAX_REPEATS = 5
@@ -26,7 +28,7 @@ class Run:
     number: int
     bits: str
     created_utc: str
-    elapsed_ms: float
+    elapsed_ms: float | None
     mode: str
     engine: str
     seed: int | None
@@ -38,6 +40,14 @@ class Summary:
     ones: int
     longest_streak: int
     lag1_correlation: float | None
+
+
+def measurement_circuit(hadamard: bool) -> QuantumCircuit:
+    circuit = QuantumCircuit(1, 1)
+    if hadamard:
+        circuit.h(0)
+    circuit.measure(0, 0)
+    return circuit
 
 
 def generate_bits(source: str, count: int, seed: int | None, *, hadamard: bool = True) -> str:
@@ -53,10 +63,7 @@ def generate_bits(source: str, count: int, seed: int | None, *, hadamard: bool =
             raise ValueError("secrets does not accept a seed")
         return "".join(str(secrets.randbits(1)) for _ in range(count))
     if source == "aer":
-        circuit = QuantumCircuit(1, 1)
-        if hadamard:
-            circuit.h(0)
-        circuit.measure(0, 0)
+        circuit = measurement_circuit(hadamard)
         simulator = AerSimulator(method="statevector")
         options = {"shots": count, "memory": True}
         if seed is not None:
@@ -69,7 +76,7 @@ def generate_bits(source: str, count: int, seed: int | None, *, hadamard: bool =
 
 
 def generate_comparison(
-    count: int, repeats: int, *, hadamard: bool = True, base_seed: int | None = None
+    count: int, repeats: int, *, hadamard: bool = True, base_seed: int | None = None,
 ) -> list[Run]:
     if not 32 <= count <= MAX_BITS:
         raise ValueError(f"count must be between 32 and {MAX_BITS}")
@@ -105,6 +112,27 @@ def generate_comparison(
     return runs
 
 
+def hardware_runs(data: dict, hadamard: bool) -> list[Run]:
+    """Use complete, ordered samples only. IBM reports time for the whole job."""
+    mode = "H" if hadamard else "control"
+    engine = f"IBM {data['backend']} q{data['qubit']} job={data['job_id']}"
+    samples = [s for s in data["samples"] if s["mode"] == mode]
+    count = data["shots"]
+    repeats = data.get("repeats", 3)
+    if not 32 <= count <= MAX_BITS or not 1 <= repeats <= MAX_REPEATS:
+        raise ValueError("Unexpected IBM experiment size")
+    if [s["run"] for s in samples] != list(range(1, repeats + 1)):
+        raise ValueError("Incomplete IBM sample")
+    runs = []
+    for sample in samples:
+        bits = sample["bits"]
+        if not isinstance(bits, str) or len(bits) != count or set(bits) - {"0", "1"}:
+            raise ValueError("Invalid IBM measurement data")
+        runs.append(Run("ibm", sample["run"], bits, data["timestamps"]["finished"], None,
+                        "H + measurement" if hadamard else "measurement only", engine, None))
+    return runs
+
+
 def summarize(bits: str) -> Summary:
     if not bits or any(bit not in "01" for bit in bits):
         raise ValueError("bits must be a nonempty binary string")
@@ -133,10 +161,11 @@ def summarize(bits: str) -> Summary:
 def export_txt(runs: list[Run]) -> str:
     sections = []
     for run in runs:
+        elapsed = f"{run.elapsed_ms:.3f}" if run.elapsed_ms is not None else "N/A"
         metadata = (
             f"source={run.source} run={run.number} n={len(run.bits)} "
             f"mode={run.mode} seed={run.seed if run.seed is not None else 'N/A'} "
-            f"created_utc={run.created_utc} elapsed_ms={run.elapsed_ms:.3f} "
+            f"created_utc={run.created_utc} elapsed_ms={elapsed} "
             f"engine={run.engine}"
         )
         sections.append(f"# {metadata}\n{run.bits}")
@@ -152,6 +181,6 @@ def export_csv(runs: list[Run]) -> str:
             writer.writerow((
                 run.source, run.number, shot, bit, len(run.bits), run.mode,
                 run.seed if run.seed is not None else "", run.created_utc,
-                f"{run.elapsed_ms:.3f}", run.engine,
+                f"{run.elapsed_ms:.3f}" if run.elapsed_ms is not None else "", run.engine,
             ))
     return output.getvalue()
