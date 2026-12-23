@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.py[cod]
+.streamlit/secrets.toml
+.pytest_cache/
+.env
+qpu/*
+!qpu/dcko594f4m3s73cggs2g.json
